@@ -148,11 +148,11 @@ def make_features(d):
     X["peak_roll7"] = dd.peak.rolling(7, min_periods=5).mean()
     X["tavg_today"] = dd.tavg_f
     tgt = dd.index + pd.Timedelta(days=1)
-    X["dow"] = tgt.dayofweek
-    X["weekend"] = (tgt.dayofweek >= 5).astype(int)
+    X["dow"] = tgt.day_of_week
+    X["weekend"] = (tgt.day_of_week >= 5).astype(int)
     X["holiday"] = tgt.isin(hol).astype(int)
     X["month"] = tgt.month
-    doy = tgt.dayofyear
+    doy = tgt.day_of_year
     X["doy_sin"] = np.sin(2 * np.pi * doy / 365.25)
     X["doy_cos"] = np.cos(2 * np.pi * doy / 365.25)
     for c in ["tmax_f", "tmin_f", "tavg_f"]:                # ACTUAL temps stand in for a day-ahead forecast
@@ -184,10 +184,10 @@ def run_pipeline():
     xgb_trees = 2000
     preds = {"Naive (tomorrow = today)": te.peak_today.values}
     preds["Linear regression"] = LinearRegression().fit(lin_X(tr), tr.y).predict(lin_X(te))
-    rf = RandomForestRegressor(n_estimators=500, min_samples_leaf=3, n_jobs=-1, random_state=0).fit(tr[FEATURES], tr.y)
+    rf = RandomForestRegressor(n_estimators=500, min_samples_leaf=3, n_jobs=2, random_state=0).fit(tr[FEATURES], tr.y)
     preds["Random forest"] = rf.predict(te[FEATURES])
     xgb = XGBRegressor(n_estimators=xgb_trees, learning_rate=0.02, max_depth=4, subsample=0.8, colsample_bytree=0.8,
-                       min_child_weight=3, random_state=0).fit(tr[FEATURES], tr.y)
+                       min_child_weight=3, random_state=0, n_jobs=2).fit(tr[FEATURES], tr.y)
     preds["XGBoost"] = xgb.predict(te[FEATURES])
 
     y, actual = te.y.values, te.y.values >= te.thr.values

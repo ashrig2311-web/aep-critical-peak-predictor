@@ -1,0 +1,35 @@
+name: Add data files
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/add-data.yml"]
+permissions:
+  contents: write
+jobs:
+  add-data:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the AEP load data and Columbus weather
+        run: |
+          curl -sSfL -o AEP_hourly.csv https://raw.githubusercontent.com/panambY/Hourly_Energy_Consumption/master/data/AEP_hourly.csv
+          python3 - <<'EOF'
+          import csv, json, math, urllib.request
+          url = ("https://archive-api.open-meteo.com/v1/archive?latitude=39.96&longitude=-83.0"
+                 "&start_date=2004-10-01&end_date=2018-08-03"
+                 "&daily=temperature_2m_max,temperature_2m_min&timezone=America%2FNew_York")
+          j = json.load(urllib.request.urlopen(url, timeout=120))["daily"]
+          with open("columbus_weather_daily.csv", "w", newline="") as f:
+              w = csv.writer(f, lineterminator="\n")
+              w.writerow(["date", "tmax_c", "tmin_c"])
+              for d, hi, lo in zip(j["time"], j["temperature_2m_max"], j["temperature_2m_min"]):
+                  w.writerow([d, math.floor(hi + 0.5), math.floor(lo + 0.5)])   # whole degrees C, .5 rounds up
+          EOF
+          wc -l AEP_hourly.csv columbus_weather_daily.csv
+      - name: Commit the data files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add AEP_hourly.csv columbus_weather_daily.csv
+          git commit -m "Add data files so the app doesn't depend on outside downloads" || echo "Nothing new to commit"
+          git push

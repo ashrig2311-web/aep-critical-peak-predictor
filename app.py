@@ -46,6 +46,7 @@ WEATHER_URL = ("https://archive-api.open-meteo.com/v1/archive?latitude=39.96&lon
                "&start_date=2004-10-01&end_date=2018-08-03"
                "&daily=temperature_2m_max,temperature_2m_min&timezone=America%2FNew_York")
 TRAIN_END, TEST_START = "2016-12-31", "2017-01-01"
+APP_URL = "https://aep-peak-predictor.streamlit.app"
 
 # ---------------------------------------------------------------- palette (validated categorical slots, light mode)
 BLUE, ORANGE, AQUA, YELLOW = "#257de0", "#f47230", "#00b894", "#f2a600"
@@ -205,7 +206,7 @@ def run_pipeline():
     imp = (gain / gain.sum()).sort_values(ascending=False).rename("share").rename_axis("feature").reset_index()
 
     hot, cold = d[d.tavg_f >= 65], d[d.tavg_f <= 50]
-    wk = d.index.dayofweek < 5
+    wk = d.index.day_of_week < 5
     ym = d.groupby(d.index.year).peak.mean()
     crit = d[d.critical]
     facts = dict(
@@ -241,21 +242,15 @@ with st.sidebar:
     st.caption(f"Data: {facts['hours']:,} hourly AEP load readings, {facts['start'][:4]}–{facts['end'][:4]}, "
                "plus Columbus daily temperatures.")
     st.divider()
-    st.markdown("**Poster QR code**")
-    qr_url = st.text_input("Deployed app URL", placeholder="https://your-app.streamlit.app")
-    if qr_url:
-        if not qr_url.startswith("https://"):
-            st.warning("Paste the full URL, starting with https://")
-        else:
-            try:
-                import qrcode
-                buf = io.BytesIO()
-                qrcode.make(qr_url, box_size=20, border=2).save(buf, format="PNG")
-                st.image(buf.getvalue(), width=200)
-                st.download_button("Download QR code (PNG)", buf.getvalue(), file_name="app_qr.png", mime="image/png")
-                st.caption("Scan it with your phone before it goes on the poster.")
-            except ImportError:
-                st.info('Run  pip install "qrcode[pil]"  to make the QR code here.')
+    st.markdown("**Open this app on your phone**")
+    try:
+        import qrcode
+        buf = io.BytesIO()
+        qrcode.make(APP_URL, box_size=20, border=2).save(buf, format="PNG")
+        st.image(buf.getvalue(), width=180)
+    except ImportError:
+        pass
+    st.markdown(f"[{APP_URL.removeprefix('https://')}]({APP_URL})")
 
 # ---------------------------------------------------------------- header
 st.title("⚡ AEP Critical Peak Day Predictor")
@@ -345,7 +340,8 @@ with tabs[1]:
             "the 7-day average peak; today’s average temperature; tomorrow’s day of week, weekend and federal-holiday flags, month, and "
             "time of year (sine/cosine); tomorrow’s high, low and average temperature; cooling and heating degree days (vs 65°F); "
             "and the temperature change from today to tomorrow.\n"
-            f"- **Chronological split:** train {facts['train_start']} → {facts['train_end']} ({facts['n_train']:,} days), "
+            f"- **Chronological split:** train {facts['train_start']} → {facts['train_end']} ({facts['n_train']:,} days; it starts in "
+            "mid-2005 because the critical-day line needs about a year of history), "
             f"test {facts['test_start']} → {facts['test_end']} ({facts['n_test']:,} days). No shuffling, so no information leaks from the future.\n"
             f"- **XGBoost:** {facts['xgb_trees']:,} trees, depth 4, learning rate 0.02. The tree count was chosen on a 2015–16 validation split, never on the test years.\n"
             "- **Critical day:** daily peak ≥ the 95th percentile of the previous 365 days’ peaks. A rolling threshold is used because AEP’s load "
@@ -478,6 +474,12 @@ with tabs[3]:
             "A false alarm costs customers a little inconvenience; a missed day costs the utility the full peak. "
             "So a utility could lower the flag line to catch more days if it’s willing to accept more false alarms."
         )
+        lin_row = metrics.set_index("model").loc["Linear regression"]
+        st.markdown(
+            f"**Why XGBoost over linear regression?** Linear regression also caught {int(lin_row.caught)} of {total}, but with "
+            f"{int(lin_row.false_alarms)} false alarms instead of {fa}, and XGBoost’s error was {1 - xgb_row.mae / lin_row.mae:.0%} lower "
+            f"({xgb_row.mae:,.0f} vs {lin_row.mae:,.0f} MW)."
+        )
     with right:
         st.subheader("What the model relied on")
         top = imp.head(8).iloc[::-1]
@@ -489,10 +491,22 @@ with tabs[3]:
         st.plotly_chart(style(fig, 330, legend=False), width="stretch")
         st.caption("Today’s peak and tomorrow’s temperature (cooling or heating need) carry most of the signal; weekday vs weekend is next.")
 
+    # Stress test: numbers from a separate run (200 simulated forecasts, seed 42), not recomputed when the app starts
+    st.subheader("Stress test: what if tomorrow’s temperature is only a forecast?")
+    st.markdown("The model is given tomorrow’s actual temperature, but a real utility only has a forecast. So we added random "
+                "error (standard deviation 3°F) to every high and low in 2017–18 and re-scored the same model, 200 times.")
+    s1, s2, s3 = st.columns(3)
+    s1.metric("Average error", "3.7%", help="3.1% with the real temperatures")
+    s2.metric("Critical days caught", "21 of 29", help="Between 19 and 23 in 9 of 10 trials; 23 with the real temperatures")
+    s3.metric("False alarms", "8", help="Between 5 and 11 in 9 of 10 trials; 6 with the real temperatures")
+    st.caption("Medians of 200 simulated forecasts. With the real temperatures it was 3.1%, 23 of 29 and 6 false alarms. "
+               "Linear regression under the same test: 4.2% error, 22 of 29 caught, 10 false alarms. "
+               "With ±2°F of error XGBoost’s average error is 3.5%; with ±5°F, 4.3%.")
+
     with st.expander("Limitations"):
         st.markdown(
-            "- The model was given tomorrow’s **actual** temperature in place of a weather forecast, so real-world error would be "
-            "somewhat higher (day-ahead temperature forecasts are usually off by a few degrees).\n"
+            "- The model was given tomorrow’s **actual** temperature in place of a weather forecast. With simulated ±3°F forecast "
+            "error its average error rises from 3.1% to about 3.7% (see the stress test above).\n"
             "- One weather location (Columbus) stands in for a system that spans several states.\n"
             f"- The test period had only {total} critical days, so precision and recall would move a lot with a few more hits or misses.\n"
             "- Tree models can’t predict above the highest load they saw in training, which matters if a record heat wave arrives."
